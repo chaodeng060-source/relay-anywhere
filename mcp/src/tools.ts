@@ -3,9 +3,7 @@
 // handler returns either a text/JSON result or a structured error
 // whose `code` is stable enough for an agent to act on.
 
-import { appendFileSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { registerScreenshots } from "./screenshot-tools.js";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { AdapterError, type AgentDesktopAdapter } from "./adapters/agent-desktop.js";
@@ -199,46 +197,7 @@ export function registerCoreTools(server: McpServer, deps: ToolDeps, agentName: 
     },
   );
 
-  server.registerTool(
-    "screenshot",
-    {
-      description:
-        "LAST RESORT. Take a PNG screenshot only when no element list can see the target: a native app without an accessibility tree, canvas/games/custom-drawn surfaces, image content, or after browser_snapshot/snapshot errored. For web pages use browser_snapshot; for native windows use snapshot. While the current tab is emulated only its page viewport can be captured. Omit window_id. Every screenshot is logged with its reason. Read-only.",
-      inputSchema: {
-        window_id: z.string().optional().describe("Window id from list_windows"),
-        reason: z
-          .string()
-          .describe("Why the element lists could not see this target (required; logged for fallback auditing)"),
-      },
-    },
-    async ({ window_id, reason }) => {
-      try {
-        try {
-          mkdirSync(deps.stateDir, { recursive: true });
-          appendFileSync(
-            join(deps.stateDir, "screenshot-fallback.jsonl"),
-            JSON.stringify({ at: new Date().toISOString(), reason, windowId: window_id ?? null }) + "\n",
-            "utf8",
-          );
-        } catch {
-          // Logging must never block the fallback itself.
-        }
-        const page = await deps.browser.viewport.screenshot(window_id);
-        if (page) return imageResult(page, "emulated page viewport");
-        if (window_id) {
-          const file = join(tmpdir(), `relay-mcp-shot-${Date.now()}.png`);
-          await deps.desktop.screenshotWindow(window_id, file);
-          const png = readFileSync(file);
-          unlinkSync(file);
-          return imageResult(png, `window ${window_id}`);
-        }
-        const png = deps.relay.connected ? await deps.relay.screenshot() : await deps.relay.screenshotReadOnly();
-        return imageResult(png, "full screen");
-      } catch (error) {
-        return mapError(deps, error);
-      }
-    },
-  );
+  registerScreenshots(server, deps, { mapError, imageResult });
 
   server.registerTool(
     "task_done",

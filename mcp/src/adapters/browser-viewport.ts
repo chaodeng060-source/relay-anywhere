@@ -253,16 +253,19 @@ export class BrowserViewport {
     return this.change(undefined, check);
   }
 
-  async screenshot(windowId?: string) {
+  async screenshot(windowId?: string, expected?: object | null) {
     if (!this.busy && !this.pages.size) return;
     return this.exclusive(async () => {
       const id = await this.current();
       const entry = id && this.pages.get(id);
+      if (expected !== undefined && (entry || null) !== expected) {
+        throw new AdapterError("SOURCE_CHANGED", "The emulated viewport changed during capture.");
+      }
       if (!entry) return;
       if (windowId !== undefined) {
         throw new AdapterError("VIEWPORT_ONLY", "Omit window_id to capture the emulated page, or reset emulation first.");
       }
-      return entry.page.capture(entry.viewport);
+      return { source: entry, png: await entry.page.capture(entry.viewport) };
     });
   }
 }

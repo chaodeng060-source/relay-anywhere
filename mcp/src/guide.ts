@@ -16,6 +16,7 @@ See first, then act — element lists first, screenshots last
 - Native windows: list_windows, then snapshot the window and act on its @refs with click / type_text / set_value. find_element searches without a full snapshot. Elements marked "offscreen" belong to inactive tabs or covered windows and refuse actions; when several share a role, act on the one whose states include "focused".
 - Canvas, games and unnamed controls: screen_marks detects and numbers the clickable places on screen (@m1, @m2, ...); click by number with click_mark. Ask for annotate=true only when the list alone cannot tell marks apart.
 - Screenshots are the last resort, not a parallel option: only when no element list can see the target — a native app with no accessibility tree, canvas/games/custom-drawn surfaces, image content itself, or after the list tools errored. The screenshot tool requires a reason and logs it. If you find yourself screenshotting repeatedly, stop and widen the list coverage first (scoped snapshot, include_static, browser_wait for dynamic content, browser_find) instead of falling back again.
+- For short visual changes that element lists cannot show, use screenshot_burst once with a reason. It samples forward from the call. Read the relative request times and allow for capture delays.
 - Pointer tools (pointer_*) are for those same list-blind surfaces only. Pointer coordinates are fractions of the screen from 0 to 1, from the top-left.
 - After each meaningful action, confirm the effect from the element list (fresh snapshot or get_text) before continuing.
 
