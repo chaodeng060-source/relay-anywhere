@@ -6,14 +6,17 @@
 // The browser runs headed inside the desktop session, so the human
 // watching the desktop sees the same page the agent operates. One
 // named session and one profile directory belong to this bridge; the
-// profile persists logins across bridge restarts. The adapter is
-// stateless beyond that: refs belong to the snapshot that issued them.
+// profile persists logins across bridge restarts. Emulation is scoped
+// to a live page target. Refs belong to the snapshot that issued them.
 
 import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionEnv } from "../session-env.js";
 import { AdapterError } from "./agent-desktop.js";
+import { BrowserViewport } from "./browser-viewport.js";
+
+const sessionName = "relay-anywhere";
 
 interface JsonEnvelope {
   success: boolean;
@@ -31,6 +34,7 @@ export interface BrowserSnapshotOptions {
 
 export class AgentBrowserAdapter {
   private readonly profileDir: string;
+  readonly viewport: BrowserViewport;
 
   constructor(
     private readonly bin: string,
@@ -39,6 +43,7 @@ export class AgentBrowserAdapter {
     stateDir: string,
   ) {
     this.profileDir = join(stateDir, "browser-profile");
+    this.viewport = new BrowserViewport((args) => this.run(args), sessionName, timeoutMs);
   }
 
   /** Run one CLI command with --json and return its data payload. */
@@ -46,7 +51,7 @@ export class AgentBrowserAdapter {
     mkdirSync(this.profileDir, { recursive: true });
     const env = {
       ...(await this.sessions.childEnv()),
-      AGENT_BROWSER_SESSION: "relay-anywhere",
+      AGENT_BROWSER_SESSION: sessionName,
       AGENT_BROWSER_PROFILE: this.profileDir,
       AGENT_BROWSER_HEADED: "1",
     };
