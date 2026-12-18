@@ -8,6 +8,8 @@ type Options = Partial<Viewport> & { preset?: "iphone-390" };
 type Check = () => Promise<void>;
 type Tab = { active: boolean; type: string; targetId: string };
 type Run = (args: string[]) => Promise<unknown>;
+type VisualViewport = { pageX: number; pageY: number; clientWidth: number; clientHeight: number; scale: number };
+type PageResult = { data?: string; cssVisualViewport?: VisualViewport };
 
 const phone: Metrics = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
 
@@ -59,7 +61,7 @@ class Page {
     this.socket.close();
   }
 
-  private wait(kind: "open" | "response"): Promise<{ data?: string }> {
+  private wait(kind: "open" | "response"): Promise<PageResult> {
     return new Promise((resolve, reject) => {
       const ws = this.socket;
       const done = () => {
@@ -126,18 +128,43 @@ class Page {
     }
   }
 
-  async capture({ width, height, deviceScaleFactor }: Metrics) {
+  private async visibleClip(scale: number) {
+    const { cssVisualViewport: view } = await this.call("Page.getLayoutMetrics");
+    if (!view) throw unavailable();
+    const { pageX: x, pageY: y, clientWidth: width, clientHeight: height } = view;
+    const clip = { x, y, width, height, scale: scale * view.scale };
+    if (!Object.values(clip).every(Number.isFinite) || width <= 0 || height <= 0 || clip.scale <= 0) {
+      throw unavailable();
+    }
+    return clip;
+  }
+
+  async capture({ width, height, deviceScaleFactor, mobile }: Metrics, maxEdge?: number) {
+    const nativeEdge = Math.max(width, height) * deviceScaleFactor;
+    // At DPR 1 the existing path avoids a visible shrink during a scaled capture.
+    const downsample = mobile && deviceScaleFactor > 1 && maxEdge !== undefined && maxEdge < nativeEdge;
+    const scale = downsample ? maxEdge / nativeEdge : 1;
+    // CDP clips use page coordinates. Account for scrolling and page zoom
+    // without changing the emulated metrics, touch settings or selected tab.
+    const clip = scale < 1 ? await this.visibleClip(scale) : undefined;
     const { data } = await this.call("Page.captureScreenshot", {
-      format: "png", fromSurface: true, captureBeyondViewport: false,
+      format: "png", fromSurface: true, captureBeyondViewport: false, clip,
     });
     if (typeof data !== "string") throw unavailable();
+    if (clip) {
+      const after = await this.visibleClip(scale);
+      if (clip.x !== after.x || clip.y !== after.y || clip.width !== after.width ||
+          clip.height !== after.height || clip.scale !== after.scale) {
+        throw new AdapterError("SOURCE_CHANGED", "The visible region moved during capture.");
+      }
+    }
     const png = Buffer.from(data, "base64");
     if (
       png.length < 24 ||
       png.readBigUInt64BE(0) !== 0x89504e470d0a1a0an ||
       png.toString("ascii", 12, 16) !== "IHDR" ||
-      Math.abs(png.readUInt32BE(16) - width * deviceScaleFactor) >= 1 ||
-      Math.abs(png.readUInt32BE(20) - height * deviceScaleFactor) >= 1
+      Math.abs(png.readUInt32BE(16) - width * deviceScaleFactor * scale) >= 1 ||
+      Math.abs(png.readUInt32BE(20) - height * deviceScaleFactor * scale) >= 1
     ) {
       throw unavailable();
     }
@@ -253,19 +280,29 @@ export class BrowserViewport {
     return this.change(undefined, check);
   }
 
-  async screenshot(windowId?: string, expected?: object | null) {
-    if (!this.busy && !this.pages.size) return;
+  private async source(expected?: object | null) {
+    const id = this.pages.size ? await this.current() : undefined;
+    const entry = id ? this.pages.get(id) : undefined;
+    if (expected !== undefined && (entry ?? null) !== expected) {
+      throw new AdapterError("SOURCE_CHANGED", "The emulated viewport changed during capture.");
+    }
+    if (entry && !entry.page.connected) throw unavailable();
+    return entry;
+  }
+
+  async verifySource(expected: object | null) {
+    await this.exclusive(() => this.source(expected));
+  }
+
+  async screenshot(windowId?: string, expected?: object | null, maxEdge?: number) {
+    if (!this.busy && !this.pages.size && !expected) return;
     return this.exclusive(async () => {
-      const id = await this.current();
-      const entry = id && this.pages.get(id);
-      if (expected !== undefined && (entry || null) !== expected) {
-        throw new AdapterError("SOURCE_CHANGED", "The emulated viewport changed during capture.");
-      }
+      const entry = await this.source(expected);
       if (!entry) return;
       if (windowId !== undefined) {
         throw new AdapterError("VIEWPORT_ONLY", "Omit window_id to capture the emulated page, or reset emulation first.");
       }
-      return { source: entry, png: await entry.page.capture(entry.viewport) };
+      return { source: entry, png: await entry.page.capture(entry.viewport, maxEdge) };
     });
   }
 }

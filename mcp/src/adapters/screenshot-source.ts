@@ -11,10 +11,10 @@ export function recordCapture(dir: string, reason: string, windowId?: string, bu
 }
 
 // A lost emulated target must never turn a page capture into a desktop capture.
-export function screenshotSource(deps: ToolDeps, windowId?: string) {
+export function screenshotSource(deps: ToolDeps, windowId?: string, maxEdge?: number) {
   let expected: object | null | undefined;
-  return async () => {
-    const page = await deps.browser.viewport.screenshot(windowId, expected);
+  const capture = async () => {
+    const page = await deps.browser.viewport.screenshot(windowId, expected, maxEdge);
     if (page) {
       expected = page.source;
       return { png: page.png, label: "emulated page viewport" };
@@ -34,4 +34,9 @@ export function screenshotSource(deps: ToolDeps, windowId?: string) {
     const png = deps.relay.connected ? await deps.relay.screenshot() : await deps.relay.screenshotReadOnly();
     return { png, label: "full screen" };
   };
+  // A timed-out burst has no next capture to notice a lost target.
+  const verify = async () => {
+    if (expected !== undefined) await deps.browser.viewport.verifySource(expected);
+  };
+  return { capture, verify };
 }
