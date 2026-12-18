@@ -5,9 +5,9 @@
     "relay-anywhere-mcp-bridge": "dist/server.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@xcbaoer6/agent-desktop-linux": "https://github.com/xcbaoer6/relay-anywhere/releases/download/v0.3.3/agent-desktop-linux-b9aee913.tgz",
-    "agent-browser": "0.45.0",
+    "agent-browser": "0.45.1",
     "onnxruntime-node": "1.31.1",
     "pngjs": "7.0.0",
     "screen-relay": "0.2.0",
@@ -29,5 +29,5 @@
     "start": "node dist/server.js"
   },
   "type": "module",
-  "version": "1.1.3"
+  "version": "1.2.0"
 }

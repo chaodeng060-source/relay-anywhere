@@ -39,18 +39,30 @@ export class ControlGate {
     return { state: this.state, owner: this.ownerName };
   }
 
+  /** MCP reads must observe takeover even when the agent has been idle. */
+  async verifiedStatus(): Promise<ReturnType<ControlGate["status"]>> {
+    if (this.status().state === "agent") {
+      try {
+        await this.requireAgentControl();
+      } catch (error) {
+        if (!(error instanceof Error && error.name === "HumanHasControl")) throw error;
+      }
+    }
+    return this.status();
+  }
+
   /** Try to give control to the named agent token holder. */
   async request(agentName: string): Promise<{ width: number; height: number }> {
-    if (this.state === "agent" && this.relay.connected) {
-      return this.relay.openControl();
-    }
+    // Reuse only a live session. If the viewer already left, this explicit
+    // request can acquire a new one on the first attempt.
+    await this.verifiedStatus();
     try {
       const surface = await this.relay.openControl();
       this.transition("agent", agentName);
       return surface;
     } catch (error) {
       if (relayReason(error) === "busy") {
-        this.transition("human", this.ownerName);
+        this.transition("human", null);
         const taken = new Error("another controller holds the desktop");
         taken.name = "HumanHasControl";
         throw taken;

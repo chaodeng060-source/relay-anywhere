@@ -78,7 +78,7 @@ export function registerCoreTools(server: McpServer, deps: ToolDeps, agentName: 
     async () => {
       try {
         const info = await deps.sessions.get();
-        const control = deps.gate.status();
+        const control = await deps.gate.verifiedStatus();
         return textResult({
           name: info.name,
           state: info.state,
@@ -98,7 +98,13 @@ export function registerCoreTools(server: McpServer, deps: ToolDeps, agentName: 
   server.registerTool(
     "control_status",
     { description: "Who holds control of the desktop right now: free, agent (you), or human. Read-only.", inputSchema: {} },
-    async () => textResult(deps.gate.status()),
+    async () => {
+      try {
+        return textResult(await deps.gate.verifiedStatus());
+      } catch (error) {
+        return mapError(deps, error);
+      }
+    },
   );
 
   server.registerTool(
@@ -197,7 +203,7 @@ export function registerCoreTools(server: McpServer, deps: ToolDeps, agentName: 
     "screenshot",
     {
       description:
-        "LAST RESORT. Take a PNG screenshot only when no element list can see the target: a native app without an accessibility tree, canvas/games/custom-drawn surfaces, image content, or after browser_snapshot/snapshot errored. For web pages use browser_snapshot; for native windows use snapshot. Every screenshot is logged with its reason. Read-only.",
+        "LAST RESORT. Take a PNG screenshot only when no element list can see the target: a native app without an accessibility tree, canvas/games/custom-drawn surfaces, image content, or after browser_snapshot/snapshot errored. For web pages use browser_snapshot; for native windows use snapshot. While the current tab is emulated only its page viewport can be captured. Omit window_id. Every screenshot is logged with its reason. Read-only.",
       inputSchema: {
         window_id: z.string().optional().describe("Window id from list_windows"),
         reason: z
@@ -217,6 +223,8 @@ export function registerCoreTools(server: McpServer, deps: ToolDeps, agentName: 
         } catch {
           // Logging must never block the fallback itself.
         }
+        const page = await deps.browser.viewport.screenshot(window_id);
+        if (page) return imageResult(page, "emulated page viewport");
         if (window_id) {
           const file = join(tmpdir(), `relay-mcp-shot-${Date.now()}.png`);
           await deps.desktop.screenshotWindow(window_id, file);

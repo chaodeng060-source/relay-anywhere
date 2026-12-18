@@ -211,11 +211,8 @@ relay-anywhere 只认引擎的**地址**。这个地址是怎么变得能访问�
 
 ## 状态
 
-**v1.1.3 已发布。** 全新安装修好了——几个根本不存在的依赖版本号已改正，从零安装不再卡住。 在远程桌面上看视频流畅了，不再一帧一帧地跳。
-看 agent 干活能看见它的指针；弱网也跟手、画面不糊；桌面静止时
-机器更省电；iPhone Safari 观看修复。agent 现在按编号清单点网页和
-画布游戏，不再靠截图猜位置。变更见
-[v1.1.3 发布说明](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.1.3)。
+**v1.2.0 已发布。** MCP 查询和重复申请控制权时会检查人工接管。取得控制权后，用 `browser_emulate` 传入 `{"preset":"iphone-390"}` 或自定义宽高，在当前 Chromium 标签页模拟手机视口与触摸。释放控制权前请在同一标签页调用 `browser_emulate_reset`。模拟使用 Chromium 内核，无法替代 Safari 真机验收。
+[v1.2.0 发布说明](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.2.0)。
 
 ## 与 screen-relay 的关系
 

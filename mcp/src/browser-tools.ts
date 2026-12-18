@@ -49,6 +49,39 @@ export function registerBrowserTools(server: McpServer, deps: ToolDeps): void {
   );
 
   server.registerTool(
+    "browser_emulate",
+    {
+      description:
+        'Emulate a viewport in the current Chromium tab. Use {"preset":"iphone-390"} (390×844 CSS pixels, DPR 3, touch) or width and height (up to 12 million physical pixels). Requires control. Stays through navigation without reloading the page. Refresh browser_snapshot after layout changes. End with browser_emulate_reset.',
+      inputSchema: {
+        preset: z.literal("iphone-390").optional(),
+        width: z.number().int().min(240).max(2560).optional(),
+        height: z.number().int().min(240).max(3000).optional(),
+        deviceScaleFactor: z.number().min(1).max(4).optional().describe("Custom pixel ratio. Defaults to 1."),
+        mobile: z.boolean().optional().describe("Mobile layout and touch for custom sizes. Defaults to true."),
+        userAgent: z
+          .string()
+          .min(1)
+          .max(512)
+          .regex(/^[\x21-\x7E](?:[\x20-\x7E]*[\x21-\x7E])?$/)
+          .optional()
+          .describe("Optional User-Agent for either mode. Omit to use the browser default. Navigate again for server-side detection."),
+      },
+    },
+    async (args) => mutate(() => deps.browser.viewport.set(args, () => deps.gate.requireAgentControl()))(),
+  );
+
+  server.registerTool(
+    "browser_emulate_reset",
+    {
+      description:
+        "Requires control. Clear the current tab's size, DPR, touch and user-agent overrides. Keeps the page and desktop session. Re-run browser_snapshot for fresh refs.",
+      inputSchema: {},
+    },
+    async () => mutate(() => deps.browser.viewport.reset(() => deps.gate.requireAgentControl()))(),
+  );
+
+  server.registerTool(
     "browser_snapshot",
     {
       description:
