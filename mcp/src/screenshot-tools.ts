@@ -35,7 +35,7 @@ export function registerScreenshots(
         } catch {
           // Preserve best-effort logging for existing single captures.
         }
-        const { png, label } = await screenshotSource(deps, window_id)();
+        const { png, label } = await screenshotSource(deps, window_id).capture();
         return results.imageResult(png, label);
       } catch (error) {
         return results.mapError(deps, error);
@@ -47,7 +47,7 @@ export function registerScreenshots(
     "screenshot_burst",
     {
       description:
-        "Read-only visual fallback for short animations invisible to element lists. Returns ordered PNGs with relative capture request times. Same source as screenshot. Up to 5 seconds between first and last scheduled sample, 8 MiB total PNGs. Slow captures can delay samples.",
+        "Read-only visual fallback for short animations invisible to element lists. Returns ordered PNGs with relative request times. Same source as screenshot. Up to 5 seconds between first and last scheduled sample, 8 MiB total PNGs. If sampling falls behind, completed frames include a partial result summary with stop_reason.",
       inputSchema: {
         ...sourceArgs,
         count: z.number().int().min(2).max(12).default(6),
@@ -66,23 +66,34 @@ export function registerScreenshots(
       const images = new BurstImages();
       try {
         recordCapture(deps.stateDir, reason, window_id, { count, interval_ms, max_edge });
-        const capture = screenshotSource(deps, window_id);
+        const { capture, verify } = screenshotSource(deps, window_id, max_edge);
         const content: ReturnType<typeof imageResult>["content"] = [];
         const start = performance.now();
         let next = start;
-        for (let i = 0; i < count; i++) {
+        let captured = 0;
+        for (; captured < count; captured++) {
           const delay = Math.ceil(next - performance.now());
           if (delay > 0) await wait(delay, undefined, { signal });
           signal.throwIfAborted();
           const now = performance.now();
-          if (now - start > 5500) throw new AdapterError("BURST_TIMEOUT", "Capture fell behind. Reduce count or size.");
+          if (now - start > 5500) {
+            if (!captured) throw new AdapterError("BURST_TIMEOUT", "No frame captured before the deadline.");
+            break;
+          }
           next = now + interval_ms;
           const { png, label } = await capture();
           signal.throwIfAborted();
           const frame = await images.encode(png, max_edge);
           signal.throwIfAborted();
-          const note = `${label} · ${i + 1}/${count} · request +${Math.round(now - start)} ms`;
+          const note = `${label} · ${captured + 1}/${count} · request +${Math.round(now - start)} ms`;
           content.push(...results.imageResult(frame, note).content);
+        }
+        await verify();
+        signal.throwIfAborted();
+        if (captured < count) {
+          const summary = { partial: true, stop_reason: "BURST_TIMEOUT", captured, requested: count };
+          content.push({ type: "text", text: JSON.stringify(summary) });
+          return { content, structuredContent: summary };
         }
         return { content };
       } catch (error) {
