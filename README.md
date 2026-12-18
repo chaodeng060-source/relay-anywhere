@@ -249,8 +249,8 @@ so nothing is degraded either way.
 
 ## Status
 
-**v1.2.0 is released.** The MCP bridge now checks for viewer takeover on status and repeat requests. With control, use `browser_emulate` with `{"preset":"iphone-390"}` or a custom width and height. Call `browser_emulate_reset` in the same tab before releasing control. This uses Chromium for viewport and touch emulation. Verify Safari behavior separately.
-[v1.2.0 release notes](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.2.0).
+**v1.3.0 is released.** Use the read-only MCP tool `screenshot_burst` for short animations that element lists cannot show. Try `{"reason":"Inspect a canvas transition","count":6,"interval_ms":250,"max_edge":960}`. Frames arrive in order with relative request times. Capture starts when called. Slow sources may delay frames.
+[v1.3.0 release notes](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.3.0).
 
 ## Relationship to screen-relay
 

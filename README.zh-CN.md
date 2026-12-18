@@ -211,8 +211,8 @@ relay-anywhere 只认引擎的**地址**。这个地址是怎么变得能访问�
 
 ## 状态
 
-**v1.2.0 已发布。** MCP 查询和重复申请控制权时会检查人工接管。取得控制权后，用 `browser_emulate` 传入 `{"preset":"iphone-390"}` 或自定义宽高，在当前 Chromium 标签页模拟手机视口与触摸。释放控制权前请在同一标签页调用 `browser_emulate_reset`。模拟使用 Chromium 内核，无法替代 Safari 真机验收。
-[v1.2.0 发布说明](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.2.0)。
+**v1.3.0 已发布。** 新增只读 MCP 工具 `screenshot_burst`，适合查看元素列表无法呈现的短动画。传入 `{"reason":"检查画布过渡效果","count":6,"interval_ms":250,"max_edge":960}`，从调用时开始连拍，按顺序返回图片和相对请求时间。截图较慢时实际间隔会延长。
+[v1.3.0 发布说明](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.3.0)。
 
 ## 与 screen-relay 的关系
 
