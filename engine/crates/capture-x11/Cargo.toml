@@ -1,6 +1,6 @@
 [package]
 name = "relay-engine-capture-x11"
-version = "1.3.0"
+version = "1.3.1"
 edition.workspace = true
 license.workspace = true
 description = "X11 capture adapter: fullscreen, single-window (XComposite), and virtual-display targets"

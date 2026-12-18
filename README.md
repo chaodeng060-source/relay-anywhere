@@ -249,8 +249,10 @@ so nothing is degraded either way.
 
 ## Status
 
-**v1.3.0 is released.** Use the read-only MCP tool `screenshot_burst` for short animations that element lists cannot show. Try `{"reason":"Inspect a canvas transition","count":6,"interval_ms":250,"max_edge":960}`. Frames arrive in order with relative request times. Capture starts when called. Slow sources may delay frames.
-[v1.3.0 release notes](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.3.0).
+**v1.3.1 is released.** Bursts now retain completed frames when sampling runs out of time. Chromium can capture high-DPR mobile viewports directly at the requested smaller size.
+
+Use the read-only MCP tool `screenshot_burst` for short animations that element lists cannot show. Try `{"reason":"Inspect a canvas transition","count":6,"interval_ms":250,"max_edge":960}`. Frames arrive in order with relative request times. Capture starts when called. Slow sources may delay frames.
+[v1.3.1 release notes](https://github.com/xcbaoer6/relay-anywhere/releases/tag/v1.3.1).
 
 ## Relationship to screen-relay
 
