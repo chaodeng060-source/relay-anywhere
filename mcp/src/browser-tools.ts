@@ -68,7 +68,7 @@ export function registerBrowserTools(server: McpServer, deps: ToolDeps): void {
           .describe("Optional User-Agent for either mode. Omit to use the browser default. Navigate again for server-side detection."),
       },
     },
-    async (args) => mutate(() => deps.browser.viewport.set(args, () => deps.gate.requireAgentControl(false)))(),
+    async (args) => mutate(() => deps.browser.viewport.set(args, () => deps.gate.requireAgentControl()))(),
   );
 
   server.registerTool(
@@ -78,7 +78,7 @@ export function registerBrowserTools(server: McpServer, deps: ToolDeps): void {
         "Requires control. Clear the current tab's size, DPR, touch and user-agent overrides. Keeps the page and desktop session. Re-run browser_snapshot for fresh refs.",
       inputSchema: {},
     },
-    async () => mutate(() => deps.browser.viewport.reset(() => deps.gate.requireAgentControl(false)))(),
+    async () => mutate(() => deps.browser.viewport.reset(() => deps.gate.requireAgentControl()))(),
   );
 
   server.registerTool(

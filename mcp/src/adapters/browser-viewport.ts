@@ -102,12 +102,15 @@ class Page {
     return this.wait("response");
   }
 
-  async apply(viewport?: Viewport): Promise<void> {
+  async apply(viewport: Viewport | undefined, check: Check): Promise<void> {
+    await check();
     await this.call("Emulation.setUserAgentOverride", { userAgent: viewport?.userAgent ?? "" });
+    await check();
     await this.call(
       "Emulation.setTouchEmulationEnabled",
       viewport?.mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false },
     );
+    await check();
     if (viewport) {
       const { width, height, deviceScaleFactor, mobile } = viewport;
       await this.call("Emulation.setDeviceMetricsOverride", {
@@ -204,18 +207,25 @@ export class BrowserViewport {
       const page = prior?.page.connected ? prior.page : await Page.open(this.run, id, this.timeout);
       try {
         if ((await this.current()) !== id) throw unavailable();
-        await check();
       } catch (error) {
         if (page !== prior?.page) page.close();
         throw error;
       }
+      // Discovery and each DevTools response can span a human takeover.
+      // Never issue a compensating write after a failed ownership check.
+      let authorized = false;
+      const guard = async () => {
+        authorized = false;
+        await check();
+        authorized = true;
+      };
       try {
-        await page.apply(viewport);
+        await page.apply(viewport, guard);
       } catch (error) {
         // Preserve the previous settings when updating a tab fails partway.
-        if (page === prior?.page) {
+        if (authorized && page === prior?.page) {
           try {
-            await page.apply(prior.viewport);
+            await page.apply(prior.viewport, guard);
           } catch {
             page.close();
           }
