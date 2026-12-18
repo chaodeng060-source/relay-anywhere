@@ -58,12 +58,10 @@ export class RelaySessionAdapter {
   }
 
   /** Drop a session the engine has taken away, without throwing. */
-  dropIfTaken(error: unknown): boolean {
-    if (relayReason(error) === "control_taken") {
+  private dropIfTaken(session: Session, error: unknown): void {
+    if (session === this.session && relayReason(error) === "control_taken") {
       this.session = null;
-      return true;
     }
-    return false;
   }
 
   private requireSession(): Session {
@@ -75,10 +73,13 @@ export class RelaySessionAdapter {
 
   /** Full-screen PNG. Fails with `control_taken` after a human takeover. */
   async screenshot(): Promise<Uint8Array> {
+    const session = this.requireSession();
     try {
-      return await this.requireSession().screenshot();
+      const png = await session.screenshot();
+      if (session !== this.session) throw new RelayError("disconnected", "Control session changed during capture");
+      return png;
     } catch (error) {
-      this.dropIfTaken(error);
+      this.dropIfTaken(session, error);
       throw error;
     }
   }
@@ -101,7 +102,7 @@ export class RelaySessionAdapter {
         await session.input(event);
       }
     } catch (error) {
-      this.dropIfTaken(error);
+      this.dropIfTaken(session, error);
       throw error;
     }
   }
@@ -144,7 +145,7 @@ export class RelaySessionAdapter {
         }
       }
     } catch (error) {
-      this.dropIfTaken(error);
+      this.dropIfTaken(session, error);
       throw error;
     }
   }

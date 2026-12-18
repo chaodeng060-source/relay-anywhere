@@ -78,7 +78,7 @@ export function registerCoreTools(server: McpServer, deps: ToolDeps, agentName: 
     async () => {
       try {
         const info = await deps.sessions.get();
-        const control = deps.gate.status();
+        const control = await deps.gate.verifiedStatus();
         return textResult({
           name: info.name,
           state: info.state,
@@ -98,7 +98,13 @@ export function registerCoreTools(server: McpServer, deps: ToolDeps, agentName: 
   server.registerTool(
     "control_status",
     { description: "Who holds control of the desktop right now: free, agent (you), or human. Read-only.", inputSchema: {} },
-    async () => textResult(deps.gate.status()),
+    async () => {
+      try {
+        return textResult(await deps.gate.verifiedStatus());
+      } catch (error) {
+        return mapError(deps, error);
+      }
+    },
   );
 
   server.registerTool(
