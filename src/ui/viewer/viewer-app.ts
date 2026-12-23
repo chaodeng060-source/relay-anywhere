@@ -106,7 +106,9 @@ export class ViewerApp extends HTMLElement {
       isHolding: () => this.session?.snapshot.status === 'controlling',
       getStream: () => this.session?.stream ?? null,
     });
-    this.controls = new ViewerControls(this, deps.session, deps.host, this.input, deps.keys);
+    this.controls = new ViewerControls(this, deps.session, deps.host, this.input, deps.keys, () =>
+      this.stage.focusStage(),
+    );
     this.controls.update(false);
     this.relay = new ViewerRelay(this, deps.session, deps.host);
     new ViewerFiles(this, this.stageEl, deps.session, deps.host, deps.fileTransfer, () =>
@@ -488,9 +490,13 @@ export class ViewerApp extends HTMLElement {
       this.prevFrame !== 'control'
     )
       this.resetBars();
+    const tookControl = frame === 'control' && this.prevFrame !== 'control';
     this.prevFrame = frame;
     this.stage.canvas.tabIndex = this.stage.canInput ? 0 : -1;
     this.controls.update(this.stage.canInput);
+    // The take button just disappeared; without this, keys go nowhere
+    // until the user clicks the picture. An open panel keeps its focus.
+    if (tookControl && !this.controls.hasOpenPanel) this.stage.focusStage();
     if (frame === 'ended' || frame === 'closed' || frame === 'failed') {
       this.controls.clearSensitiveState();
       this.relay?.dispose();

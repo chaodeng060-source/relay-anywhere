@@ -50,6 +50,12 @@ export class ViewerStage extends HTMLElement {
     this.inputEnabled = on;
     this.cursor.setEnabled(on);
   }
+
+  /** Give the picture keyboard focus; a no-op unless input is enabled. */
+  focusStage(): void {
+    if (this.canInput) this.canvas.focus({ preventScroll: true });
+  }
+
   private wheelAcc = new ScrollAccumulator();
   private touchScrollAcc = new ScrollAccumulator();
   private touches = new Map<number, { x: number; y: number }>();
