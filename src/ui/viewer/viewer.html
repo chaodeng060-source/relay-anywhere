@@ -101,10 +101,22 @@
       </button>
       <button
         type="button"
+        class="ibtn ibtn--land"
+        data-view-action="landscape"
+        data-tip="横屏"
+        aria-label="横屏"
+        aria-pressed="false"
+        hidden
+      >
+        <svg class="i"><use href="#i-landscape" /></svg>
+      </button>
+      <button
+        type="button"
         class="ibtn ibtn--fs"
         data-view-action="fullscreen"
         data-tip="全屏"
         aria-label="全屏"
+        aria-pressed="false"
       >
         <svg class="i"><use href="#i-fs" /></svg>
       </button>
@@ -266,6 +278,9 @@
       </div>
       <div class="banner banner--warn" data-claim-feedback role="status" hidden>
         <img class="bunny" src="mascot.webp" alt="" /><span class="banner__text">接管未成功，已回到观看</span>
+      </div>
+      <div class="banner banner--warn" data-orientation-feedback role="status" hidden>
+        <img class="bunny" src="mascot.webp" alt="" /><span class="banner__text">当前浏览器不支持自动横屏，请直接横握手机</span>
       </div>
       <ra-viewer-mascot data-when="view control taken"></ra-viewer-mascot>
 
