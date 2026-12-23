@@ -18,6 +18,7 @@ export class ViewerControls {
     private readonly host: HostTransport,
     private readonly input: ViewerInputController,
     private readonly keys: KeyPreferences,
+    private readonly focusStage: () => void,
   ) {
     this.input.setCmdAsCtrl(this.keys.readCmdAsCtrl());
     this.clipboardImage = new ViewerClipboardImage(root, session, host);
@@ -102,14 +103,21 @@ export class ViewerControls {
       this.closePanels();
       return;
     }
-    this.closePanels();
+    this.hidePanel();
     this.panel = find(this.root, id);
     this.panel.inert = false;
     this.panel.classList.add('is-open');
     this.panel.querySelector('textarea')?.focus();
   }
 
+  /** Close the open panel, if any, and hand the keyboard back to the picture. */
   closePanels(): void {
+    if (!this.panel) return;
+    this.hidePanel();
+    this.focusStage();
+  }
+
+  private hidePanel(): void {
     this.panel?.classList.remove('is-open');
     if (this.panel) this.panel.inert = true;
     this.panel = null;
