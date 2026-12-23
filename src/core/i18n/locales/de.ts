@@ -309,6 +309,14 @@ const dictionary: Dictionary = {
   '没有可选择的窗口': 'Keine Fenster zur Auswahl',
   '窗口列表加载失败': 'Fensterliste konnte nicht geladen werden',
   '切换失败，请检查连接。': 'Wechsel fehlgeschlagen, bitte Verbindung prüfen.',
+  '退出全屏': 'Vollbild beenden',
+  '横屏': 'Querformat',
+  '退出横屏': 'Ausrichtung entsperren',
+  '当前浏览器不支持自动横屏，请直接横握手机':
+    'Automatisches Querformat wird nicht unterstützt — bitte das Gerät drehen',
+  '缩小': 'Verkleinern',
+  '放大': 'Vergrößern',
+  '复位': 'Zurücksetzen',
 };
 
 export default dictionary;

@@ -312,6 +312,14 @@ const dictionary: Dictionary = {
   '没有可选择的窗口': 'No windows to select',
   '窗口列表加载失败': 'Could not load the window list',
   '切换失败，请检查连接。': 'Switch failed, please check the connection.',
+  '退出全屏': 'Exit fullscreen',
+  '横屏': 'Landscape',
+  '退出横屏': 'Unlock orientation',
+  '当前浏览器不支持自动横屏，请直接横握手机':
+    'Auto-landscape is unavailable in this browser — rotate your phone manually.',
+  '缩小': 'Zoom out',
+  '放大': 'Zoom in',
+  '复位': 'Reset',
 };
 
 export default dictionary;

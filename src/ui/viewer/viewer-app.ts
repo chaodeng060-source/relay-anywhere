@@ -24,6 +24,7 @@ import { HID_KEYS } from '../../core/protocol/hid-keys.js';
 import { ViewerControls } from './viewer-controls.js';
 import { ViewerEnhance } from './viewer-enhance.js';
 import { ViewerFiles } from './viewer-files.js';
+import { ViewerFullscreen } from './viewer-fullscreen.js';
 import { ViewerInputController } from './viewer-input.js';
 import { ViewerKeyLayer } from './key-layer.js';
 import { ViewerMascot } from './viewer-mascot.js';
@@ -57,6 +58,7 @@ export class ViewerApp extends HTMLElement {
   private session: ViewerSession | null = null;
   private relay: ViewerRelay | null = null;
   private enhance: ViewerEnhance | null = null;
+  private fullscreen: ViewerFullscreen | null = null;
   private i18n: I18n | null = null;
   private input!: ViewerInputController;
   private controls!: ViewerControls;
@@ -114,6 +116,14 @@ export class ViewerApp extends HTMLElement {
     new ViewerFiles(this, this.stageEl, deps.session, deps.host, deps.fileTransfer, () =>
       this.session?.snapshot.status === 'controlling',
     );
+    this.fullscreen = new ViewerFullscreen(
+      this,
+      this.viewer,
+      find<HTMLButtonElement>(this, '[data-view-action=fullscreen]'),
+      find<HTMLButtonElement>(this, '[data-view-action=landscape]'),
+      find(this, '[data-orientation-feedback]'),
+      () => this.stage.resetView(),
+    );
     this.i18n = deps.i18n;
     bindLanguageMenu(find(this, '[data-lang-menu]'), deps.i18n, () => {
       const popover = find(this, '#morePop');
@@ -122,6 +132,8 @@ export class ViewerApp extends HTMLElement {
     deps.i18n.onChange(() => {
       renderLanguageMenu(find(this, '[data-lang-menu]'), deps.i18n);
       if (this.session) this.renderState(this.session.snapshot);
+      this.stage.refreshLabels();
+      this.fullscreen?.sync();
       this.syncEnhanceMenu();
     });
     this.stage.onGesture = (gesture) => {
@@ -258,6 +270,7 @@ export class ViewerApp extends HTMLElement {
 
   disconnectedCallback(): void {
     this.releaseInput();
+    this.fullscreen?.dispose();
     this.relay?.dispose();
     this.enhance?.dispose();
     this.session?.dispose();
@@ -300,15 +313,6 @@ export class ViewerApp extends HTMLElement {
           const popover = find(this, '#morePop');
           if (popover.matches(':popover-open')) popover.hidePopover();
           this.session?.dispatch({ type: 'userClose' });
-        });
-      } else if (action === 'fullscreen') {
-        button.addEventListener('click', () => {
-          const change = document.fullscreenElement
-            ? document.exitFullscreen()
-            : this.requestFullscreen();
-          void change.catch(() => {
-            button.setAttribute('aria-label', tr('浏览器当前无法进入全屏'));
-          });
         });
       }
     }
@@ -525,6 +529,8 @@ export class ViewerApp extends HTMLElement {
     find<HTMLButtonElement>(this, '[data-view-action=connect]').hidden =
       state.failure === 'unsupported';
     this.i18n?.applyTo(this);
+    this.stage.refreshLabels();
+    this.fullscreen?.sync();
     this.wake();
   }
 

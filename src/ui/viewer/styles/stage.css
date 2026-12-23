@@ -11,6 +11,7 @@
   max-height: 100%;
   aspect-ratio: 16/9;
   max-width: calc(100cqh * 16 / 9);
+  overflow: hidden;
   background: var(--screen);
   display: flex;
   align-items: center;
@@ -190,4 +191,62 @@ ra-viewer-stage.is-panning canvas {
 ra-viewer-stage.is-panning .pan-hint {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+.zoom-hud {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  border-radius: var(--pill);
+  background: var(--float);
+  border: 1.5px solid var(--border);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--text);
+}
+.zoom-hud__label {
+  min-width: 38px;
+  text-align: center;
+  padding: 0 2px;
+}
+.zoom-hud__btn,
+.zoom-hud__reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--pill);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    background 140ms,
+    transform var(--t);
+}
+.zoom-hud__reset {
+  padding: 0 8px;
+  color: var(--accent);
+}
+.zoom-hud__btn:hover:not(:disabled),
+.zoom-hud__reset:hover {
+  background: var(--surface-hover);
+}
+.zoom-hud__btn:active:not(:disabled),
+.zoom-hud__reset:active {
+  transform: scale(0.92);
+}
+.zoom-hud__btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }

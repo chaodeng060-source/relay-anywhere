@@ -309,6 +309,14 @@ const dictionary: Dictionary = {
   '没有可选择的窗口': 'Aucune fenêtre à sélectionner',
   '窗口列表加载失败': 'Échec du chargement de la liste des fenêtres',
   '切换失败，请检查连接。': 'Échec du changement, vérifiez la connexion.',
+  '退出全屏': 'Quitter le plein écran',
+  '横屏': 'Paysage',
+  '退出横屏': 'Déverrouiller l\u2019orientation',
+  '当前浏览器不支持自动横屏，请直接横握手机':
+    'La rotation automatique n\u2019est pas prise en charge — tournez votre téléphone',
+  '缩小': 'Dézoomer',
+  '放大': 'Zoomer',
+  '复位': 'Réinitialiser',
 };
 
 export default dictionary;
