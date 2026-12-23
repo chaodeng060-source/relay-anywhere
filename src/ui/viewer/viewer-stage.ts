@@ -3,12 +3,24 @@
 // about transports. Discrete gestures are flagged so the app can flush them
 // immediately (input latency budget), moves are coalesced by the mapper.
 // (File-size note: capture stays in one file on purpose — the touch state
-// machine, scroll mode and gesture emission share one coordinate space and
-// one event ordering; cursor rendering already lives in stage-cursor.ts.)
-import { define } from '../shared/dom.js';
+// machine, pinch-zoom/pan, scroll mode and gesture emission share one
+// coordinate space and one event ordering; cursor rendering lives in
+// stage-cursor.ts and pure zoom math lives in stage-viewport.ts.)
+import {
+  clampPan,
+  clampUnzoomedPan,
+  clientToStageCoords,
+  isPointInsideRect,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  zoomPanAroundPoint,
+  type ViewportSizes,
+} from '../../core/input/stage-viewport.js';
 import { ScrollAccumulator } from '../../core/input/scroll-accumulator.js';
 import type { PointerOrigin } from '../../core/input/pointer-position.js';
 import type { CursorMessage } from '../../core/protocol/nsl1.js';
+import { define } from '../shared/dom.js';
+import { tr } from '../shared/i18n.js';
 import { StageCursor } from './stage-cursor.js';
 
 export interface Gesture {
@@ -31,9 +43,13 @@ const BUTTONS: Record<number, 1 | 2 | 3 | undefined> = { 0: 1, 1: 2, 2: 3 };
  * is a remote drag (the down fires at the press point), and a press
  * held still this long becomes a local view pan instead — no remote
  * events at all. The window also covers the two-finger case: a second
- * finger landing inside it turns the gesture into a scroll. */
+ * finger landing inside it turns the gesture into pinch-zoom or scroll. */
 const PRESS_CLASSIFY_MS = 300;
 const PRESS_SLOP_PX = 10;
+const PINCH_SLOP_PX = 10;
+const PINCH_RATIO_SLOP = 0.12;
+const SCROLL_SLOP_PX = 16;
+const ZOOM_STEP = 0.5;
 
 export class ViewerStage extends HTMLElement {
   onGesture: ((gesture: Gesture) => void) | null = null;
@@ -51,6 +67,16 @@ export class ViewerStage extends HTMLElement {
     this.cursor.setEnabled(on);
   }
 
+  /** Current local viewport zoom factor (1..4). */
+  get zoomLevel(): number {
+    return this.zoom;
+  }
+
+  /** Current local viewport pan offset in CSS pixels. */
+  get panPosition(): { x: number; y: number } {
+    return { ...this.panOffset };
+  }
+
   /** Give the picture keyboard focus; a no-op unless input is enabled. */
   focusStage(): void {
     if (this.canInput) this.canvas.focus({ preventScroll: true });
@@ -59,7 +85,9 @@ export class ViewerStage extends HTMLElement {
   private wheelAcc = new ScrollAccumulator();
   private touchScrollAcc = new ScrollAccumulator();
   private touches = new Map<number, { x: number; y: number }>();
-  private scrolling = false;
+  private twoFingerMode: 'none' | 'classify' | 'scroll' | 'pinch' = 'none';
+  private pinchStart = { dist: 0, midX: 0, midY: 0 };
+  private pinchPrev = { dist: 0, midX: 0, midY: 0 };
   private scrollMidY = 0;
   private pendingTouch: {
     id: number;
@@ -67,13 +95,15 @@ export class ViewerStage extends HTMLElement {
     startY: number;
     x: number;
     y: number;
+    startedInCanvas: boolean;
     timer: number;
   } | null = null;
   private downTouchId = -1;
-  /** Local view pan (long-press drag): purely a CSS transform on the
-   * canvas plus the matching cursor-overlay offset — the remote only
-   * ever sees the shared pointer position, never the pan itself. */
+  /** Local view zoom and pan: purely a CSS transform on the canvas
+   * plus the matching cursor-overlay transform — the remote only ever
+   * sees normalized pointer coordinates, never the local zoom or pan. */
   panEnabled = false;
+  private zoom = MIN_ZOOM;
   private panning = false;
   private panId = -1;
   private panStart = { x: 0, y: 0 };
@@ -86,10 +116,18 @@ export class ViewerStage extends HTMLElement {
     startY: number;
     x: number;
     y: number;
+    startedInCanvas: boolean;
     timer: number;
   } | null = null;
   private mouseDownSent = false;
+  private pressedCtrlKeys = new Set<string>();
   private readonly panHint = document.createElement('div');
+  private readonly zoomHud = document.createElement('div');
+  private readonly zoomOutBtn = document.createElement('button');
+  private readonly zoomLabel = document.createElement('span');
+  private readonly zoomInBtn = document.createElement('button');
+  private readonly zoomResetBtn = document.createElement('button');
+  private resizeObserver: ResizeObserver | null = null;
   /** Enhancement overlay: stacked exactly over the canvas (the cursor
    * overlay keeps reading the canvas box, so coordinates never move).
    * While active the source canvas is hidden, not removed. */
@@ -99,59 +137,112 @@ export class ViewerStage extends HTMLElement {
 
   connectedCallback(): void {
     this.canvas.tabIndex = 0;
-    this.canvas.setAttribute('aria-label', '远程桌面画面。在此区域点击后可直接键鼠操作。');
     this.appendChild(this.canvas);
     this.panHint.className = 'pan-hint';
-    this.panHint.textContent = '拖屏中 · 松手放开 · 双击复位';
     this.panHint.setAttribute('aria-hidden', 'true');
     this.appendChild(this.panHint);
+    this.buildZoomHud();
+    this.appendChild(this.zoomHud);
+    this.refreshLabels();
+    this.syncZoomHud();
     this.cursor.attach(this);
+    if (typeof ResizeObserver === 'function') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this);
+    }
     this.bind();
   }
 
   disconnectedCallback(): void {
     this.dropPendingTouch();
     this.dropPendingMouse();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.cursor.detach();
   }
 
-  /** Normalized 0..1 coordinates inside the frame, or null when outside. */
+  /** Refresh translated HUD labels after a locale switch. */
+  refreshLabels(): void {
+    this.canvas.setAttribute('aria-label', tr('远程桌面画面。在此区域点击后可直接键鼠操作。'));
+    this.panHint.textContent = tr('拖屏中 · 松手放开 · 双击复位');
+    this.zoomOutBtn.setAttribute('aria-label', tr('缩小'));
+    this.zoomInBtn.setAttribute('aria-label', tr('放大'));
+    this.zoomResetBtn.textContent = tr('复位');
+  }
+
+  /** Normalized 0..1 coordinates inside the transformed canvas, or null when outside. */
   private coords(
     event: { clientX: number; clientY: number },
-    clamp = false,
+    clampToEdge = false,
   ): { x: number; y: number } | null {
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return null;
-    const x = (event.clientX - rect.left) / rect.width;
-    const y = (event.clientY - rect.top) / rect.height;
-    if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
-    return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
+    return clientToStageCoords(
+      event.clientX,
+      event.clientY,
+      this.canvas.getBoundingClientRect(),
+      clampToEdge,
+    );
+  }
+
+  private buildZoomHud(): void {
+    this.zoomHud.className = 'zoom-hud';
+    this.zoomHud.hidden = true;
+    const swallow = (event: Event) => event.stopPropagation();
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'dblclick']) {
+      this.zoomHud.addEventListener(type, swallow);
+    }
+    this.zoomOutBtn.type = 'button';
+    this.zoomOutBtn.className = 'zoom-hud__btn';
+    this.zoomOutBtn.dataset.zoomOut = '';
+    this.zoomOutBtn.textContent = '−';
+    this.zoomOutBtn.addEventListener('click', () => this.stepZoom(-ZOOM_STEP));
+
+    this.zoomLabel.className = 'zoom-hud__label num';
+    this.zoomLabel.dataset.zoomLabel = '';
+
+    this.zoomInBtn.type = 'button';
+    this.zoomInBtn.className = 'zoom-hud__btn';
+    this.zoomInBtn.dataset.zoomIn = '';
+    this.zoomInBtn.textContent = '+';
+    this.zoomInBtn.addEventListener('click', () => this.stepZoom(ZOOM_STEP));
+
+    this.zoomResetBtn.type = 'button';
+    this.zoomResetBtn.className = 'zoom-hud__reset';
+    this.zoomResetBtn.dataset.zoomReset = '';
+    this.zoomResetBtn.addEventListener('click', () => this.resetPan());
+
+    this.zoomHud.append(this.zoomOutBtn, this.zoomLabel, this.zoomInBtn, this.zoomResetBtn);
   }
 
   private bind(): void {
     const c = this.canvas;
-    c.addEventListener('pointerdown', (event) => {
+    this.addEventListener('pointerdown', (event) => {
+      if ((event.target as Element | null)?.closest?.('.zoom-hud')) return;
       if (!this.canInput && !this.panEnabled) return;
-      c.focus();
-      c.setPointerCapture(event.pointerId);
+      if (this.canInput) c.focus({ preventScroll: true });
+      this.capturePointer(event.pointerId);
       if (event.pointerType === 'touch') {
         this.touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
         event.preventDefault();
         if (this.touches.size === 2) {
-          if (!this.canInput) return;
           if (this.panning) this.endPan();
           this.dropPendingTouch();
-          this.beginScroll();
+          this.releaseDownTouch();
+          this.beginTwoFinger();
           return;
         }
-        if (this.touches.size > 2) return;
+        if (this.touches.size > 2 || this.twoFingerMode !== 'none') return;
+        const startedInCanvas = isPointInsideRect(
+          event.clientX,
+          event.clientY,
+          c.getBoundingClientRect(),
+        );
         // Single touch: classify the press first (see PRESS_CLASSIFY_MS).
         const id = event.pointerId;
         const timer = window.setTimeout(() => {
           if (this.pendingTouch?.id !== id) return;
           const pending = this.pendingTouch;
           this.pendingTouch = null;
-          this.expirePress('touch', id, pending.x, pending.y);
+          this.expirePress('touch', id, pending.x, pending.y, pending.startedInCanvas);
         }, PRESS_CLASSIFY_MS);
         this.pendingTouch = {
           id,
@@ -159,20 +250,27 @@ export class ViewerStage extends HTMLElement {
           startY: event.clientY,
           x: event.clientX,
           y: event.clientY,
+          startedInCanvas,
           timer,
         };
         return;
       }
       const button = BUTTONS[event.button];
       if (!button) return;
+      const startedInCanvas = isPointInsideRect(
+        event.clientX,
+        event.clientY,
+        c.getBoundingClientRect(),
+      );
       if (button === 1) {
+        if (!startedInCanvas && !this.panEnabled) return;
         // Left button goes through the same classification as touch.
         const id = event.pointerId;
         const timer = window.setTimeout(() => {
           if (this.pendingMouse?.id !== id) return;
           const pending = this.pendingMouse;
           this.pendingMouse = null;
-          this.expirePress('mouse', id, pending.x, pending.y);
+          this.expirePress('mouse', id, pending.x, pending.y, pending.startedInCanvas);
         }, PRESS_CLASSIFY_MS);
         this.pendingMouse = {
           id,
@@ -180,12 +278,13 @@ export class ViewerStage extends HTMLElement {
           startY: event.clientY,
           x: event.clientX,
           y: event.clientY,
+          startedInCanvas,
           timer,
         };
         event.preventDefault();
         return;
       }
-      if (!this.canInput) return;
+      if (!this.canInput || !startedInCanvas) return;
       const pos = this.coords(event);
       if (!pos) return;
       event.preventDefault();
@@ -193,7 +292,7 @@ export class ViewerStage extends HTMLElement {
     });
     // Native pointermove can be held until the next refresh by the browser.
     const motion = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
-    c.addEventListener(motion, (event) => {
+    this.addEventListener(motion, (event) => {
       if (!(event instanceof PointerEvent)) return;
       if (this.panning && event.pointerId === this.panId) {
         this.updatePan(event.clientX, event.clientY);
@@ -203,16 +302,17 @@ export class ViewerStage extends HTMLElement {
       if (event.pointerType === 'touch' && this.touchMove(event)) return;
       if (event.pointerType !== 'touch' && this.mouseMove(event)) return;
       if (!this.canInput) return;
-      const pos = this.coords(event, c.hasPointerCapture(event.pointerId));
+      if (event.pointerType === 'touch' && this.downTouchId !== event.pointerId) return;
+      const pos = this.coords(event, this.hasCapturedPointer(event.pointerId));
       if (!pos) return;
       const origin = event.pointerType === 'touch' ? 'virtual' : 'real';
       this.onGesture?.({ kind: 'move', ...pos, origin, discrete: false });
     });
     // pointerrawupdate does not fire for touch pointers in every browser;
     // touch moves are also routed through pointermove. Duplicates are
-    // harmless: scroll deltas come from absolute midpoints (a repeat is a
-    // zero delta) and the mapper coalesces plain moves between flushes.
-    c.addEventListener('pointermove', (event) => {
+    // harmless: pinch and scroll deltas read from previous coordinates
+    // (a repeat is zero delta) and the mapper coalesces plain moves.
+    this.addEventListener('pointermove', (event) => {
       if (event.pointerType !== 'touch') return;
       if (this.panning && event.pointerId === this.panId) {
         this.updatePan(event.clientX, event.clientY);
@@ -221,65 +321,87 @@ export class ViewerStage extends HTMLElement {
       if (!this.canInput && !this.panEnabled) return;
       if (this.touchMove(event)) return;
       if (!this.canInput) return;
-      const pos = this.coords(event, c.hasPointerCapture(event.pointerId));
+      if (this.downTouchId !== event.pointerId) return;
+      const pos = this.coords(event, this.hasCapturedPointer(event.pointerId));
       if (!pos) return;
       this.onGesture?.({ kind: 'move', ...pos, origin: 'virtual', discrete: false });
     });
-    c.addEventListener('pointerup', (event) => {
-      if (!this.canInput && !this.panEnabled) return;
+    this.addEventListener('pointerup', (event) => {
       if (this.panning && event.pointerId === this.panId) {
         this.endPan();
         this.touches.delete(event.pointerId);
+        if (this.touches.size === 0) this.twoFingerMode = 'none';
         return;
       }
-      if (event.pointerType !== 'touch' && event.button === 0) {
+      if (event.pointerType === 'touch') {
+        if (this.touchEnd(event, true)) return;
+        if (!this.canInput) return;
+        const pos = this.coords(event, this.hasCapturedPointer(event.pointerId));
+        if (pos) this.onGesture?.({ kind: 'up', button: 1, ...pos, origin: 'virtual', discrete: true });
+        return;
+      }
+      if (!this.canInput && !this.panEnabled) return;
+      if (event.button === 0) {
         if (this.pendingMouse?.id === event.pointerId) {
+          const { startedInCanvas } = this.pendingMouse;
           this.dropPendingMouse();
-          this.noteTap(event.clientX, event.clientY);
-          if (this.canInput) {
-            const pos = this.coords(event, true);
-            if (pos) {
-              this.onGesture?.({ kind: 'down', button: 1, ...pos, origin: 'real', discrete: true });
-              this.onGesture?.({ kind: 'up', button: 1, ...pos, origin: 'real', discrete: true });
-            }
+          const pos = startedInCanvas && this.canInput ? this.coords(event, true) : null;
+          if (pos) {
+            this.onGesture?.({ kind: 'down', button: 1, ...pos, origin: 'real', discrete: true });
+            this.onGesture?.({ kind: 'up', button: 1, ...pos, origin: 'real', discrete: true });
           }
+          if (this.zoom === MIN_ZOOM || !this.canInput) this.noteTap(event.clientX, event.clientY);
           return;
         }
         if (this.mouseDownSent) this.mouseDownSent = false;
       }
-      if (!this.canInput) {
-        this.touches.delete(event.pointerId);
-        return;
-      }
-      if (this.touchEnd(event, true)) return;
-      const pos = this.coords(event, true);
+      if (!this.canInput) return;
+      const pos = this.coords(event, this.hasCapturedPointer(event.pointerId));
       const button = BUTTONS[event.button];
       if (!pos || !button) return;
-      const origin = event.pointerType === 'touch' ? 'virtual' : 'real';
-      this.onGesture?.({ kind: 'up', button, ...pos, origin, discrete: true });
+      this.onGesture?.({ kind: 'up', button, ...pos, origin: 'real', discrete: true });
     });
-    c.addEventListener('pointercancel', (event) => {
+    this.addEventListener('pointercancel', (event) => {
       if (this.panning && event.pointerId === this.panId) {
         this.endPan();
         this.touches.delete(event.pointerId);
+        if (this.touches.size === 0) this.twoFingerMode = 'none';
         return;
       }
       this.dropPendingMouse();
-      if (!this.touchEnd(event, false)) this.onCancel?.();
+      if (event.pointerType === 'touch') {
+        if (!this.touchEnd(event, false)) this.onCancel?.();
+        return;
+      }
+      this.onCancel?.();
     });
     c.addEventListener('blur', () => {
+      this.pressedCtrlKeys.clear();
       this.dropPendingTouch();
       this.dropPendingMouse();
+      this.touches.clear();
+      this.twoFingerMode = 'none';
+      this.endScroll();
       if (this.panning) this.endPan();
       this.onCancel?.();
     });
-    c.addEventListener('dblclick', () => this.resetPan());
-    c.addEventListener('contextmenu', (event) => {
+    this.addEventListener('dblclick', (event) => {
+      if ((event.target as Element | null)?.closest?.('.zoom-hud')) return;
+      if (this.zoom === MIN_ZOOM || !this.canInput) this.resetPan();
+    });
+    this.addEventListener('contextmenu', (event) => {
       if (this.canInput) event.preventDefault();
     });
-    c.addEventListener(
+    this.addEventListener(
       'wheel',
       (event) => {
+        // Trackpad pinch-zoom arrives as Ctrl+wheel without a physical Ctrl keydown.
+        if (event.ctrlKey && this.pressedCtrlKeys.size === 0 && (this.canInput || this.panEnabled)) {
+          event.preventDefault();
+          const factor = Math.exp(-event.deltaY * 0.005);
+          this.applyZoomAround(this.zoom * factor, event.clientX, event.clientY, 0, 0);
+          return;
+        }
         if (!this.canInput) return;
         const pos = this.coords(event);
         if (!pos) return;
@@ -305,23 +427,74 @@ export class ViewerStage extends HTMLElement {
       { passive: false },
     );
     c.addEventListener('keydown', (event) => {
+      if (event.code === 'ControlLeft' || event.code === 'ControlRight') {
+        this.pressedCtrlKeys.add(event.code);
+      }
       if (!this.canInput || event.code === 'F5' || event.code === 'F12') return;
       // Keep keys like Tab/arrows/Space inside the remote session.
       event.preventDefault();
       this.onGesture?.({ kind: 'keydown', code: event.code, origin: 'real', discrete: true });
     });
     c.addEventListener('keyup', (event) => {
+      if (event.code === 'ControlLeft' || event.code === 'ControlRight') {
+        this.pressedCtrlKeys.delete(event.code);
+      }
       if (!this.canInput || event.code === 'F5' || event.code === 'F12') return;
       event.preventDefault();
       this.onGesture?.({ kind: 'keyup', code: event.code, origin: 'real', discrete: true });
     });
   }
 
+  private capturePointer(pointerId: number): void {
+    try {
+      this.setPointerCapture?.(pointerId);
+    } catch {
+      /* synthetic test events may not have an active pointer */
+    }
+  }
+
+  private hasCapturedPointer(pointerId: number): boolean {
+    try {
+      return this.hasPointerCapture?.(pointerId) ?? false;
+    } catch {
+      return false;
+    }
+  }
+
   /** Route a touch move; returns true when the move was consumed. */
   private touchMove(event: PointerEvent): boolean {
     if (!this.touches.has(event.pointerId)) return false;
     this.touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (this.scrolling) {
+    if (this.twoFingerMode === 'classify') {
+      if (this.touches.size < 2) return true;
+      const { dist, midX, midY } = this.twoFingerMetrics();
+      const distDelta = Math.abs(dist - this.pinchStart.dist);
+      const midDelta = Math.hypot(midX - this.pinchStart.midX, midY - this.pinchStart.midY);
+      const ratio = this.pinchStart.dist > 1 ? dist / this.pinchStart.dist : 1;
+      if (
+        distDelta >= PINCH_SLOP_PX ||
+        (this.pinchStart.dist > 20 && Math.abs(ratio - 1) >= PINCH_RATIO_SLOP)
+      ) {
+        this.twoFingerMode = 'pinch';
+        this.stepPinch(dist, midX, midY);
+        return true;
+      }
+      if (midDelta >= SCROLL_SLOP_PX && distDelta < midDelta * 0.5) {
+        this.twoFingerMode = 'scroll';
+        this.scrollMidY = this.pinchStart.midY;
+        this.touchScrollAcc.reset();
+        this.feedScroll();
+      }
+      return true;
+    }
+    if (this.twoFingerMode === 'pinch') {
+      if (this.touches.size < 2) return true;
+      const { dist, midX, midY } = this.twoFingerMetrics();
+      this.stepPinch(dist, midX, midY);
+      return true;
+    }
+    if (this.twoFingerMode === 'scroll') {
+      if (this.touches.size < 2) return true;
       this.feedScroll();
       return true;
     }
@@ -336,7 +509,7 @@ export class ViewerStage extends HTMLElement {
         PRESS_SLOP_PX
       ) {
         this.dropPendingTouch();
-        if (this.canInput) {
+        if (this.canInput && pending.startedInCanvas) {
           const pos = this.coords({ clientX: pending.startX, clientY: pending.startY }, true);
           if (pos) {
             this.downTouchId = event.pointerId;
@@ -370,7 +543,7 @@ export class ViewerStage extends HTMLElement {
     )
       return true;
     this.dropPendingMouse();
-    if (this.canInput) {
+    if (this.canInput && pending.startedInCanvas) {
       const pos = this.coords({ clientX: pending.startX, clientY: pending.startY }, true);
       if (pos) {
         this.mouseDownSent = true;
@@ -390,12 +563,18 @@ export class ViewerStage extends HTMLElement {
    * the local view when panning is on; if the session state changed
    * mid-press and panning is off, fall back to a plain remote press so
    * the gesture is never swallowed silently. */
-  private expirePress(source: 'touch' | 'mouse', id: number, x: number, y: number): void {
+  private expirePress(
+    source: 'touch' | 'mouse',
+    id: number,
+    x: number,
+    y: number,
+    startedInCanvas: boolean,
+  ): void {
     if (this.panEnabled) {
       this.enterPan(id, x, y);
       return;
     }
-    if (!this.canInput) return;
+    if (!this.canInput || !startedInCanvas) return;
     const pos = this.coords({ clientX: x, clientY: y }, true);
     if (!pos) return;
     if (source === 'touch') this.downTouchId = id;
@@ -421,13 +600,28 @@ export class ViewerStage extends HTMLElement {
   }
 
   private updatePan(x: number, y: number): void {
-    const maxX = this.canvas.clientWidth / 2;
-    const maxY = this.canvas.clientHeight / 2;
-    this.panOffset = {
-      x: Math.max(-maxX, Math.min(maxX, this.panBase.x + (x - this.panStart.x))),
-      y: Math.max(-maxY, Math.min(maxY, this.panBase.y + (y - this.panStart.y))),
-    };
-    this.applyPan();
+    const rawX = this.panBase.x + (x - this.panStart.x);
+    const rawY = this.panBase.y + (y - this.panStart.y);
+    const sizes = this.viewportSizes();
+    if (this.zoom > MIN_ZOOM && sizes) {
+      this.panOffset = clampPan(
+        rawX,
+        rawY,
+        this.zoom,
+        sizes.baseWidth,
+        sizes.baseHeight,
+        sizes.viewWidth,
+        sizes.viewHeight,
+      );
+    } else {
+      this.panOffset = clampUnzoomedPan(
+        rawX,
+        rawY,
+        this.canvas.clientWidth,
+        this.canvas.clientHeight,
+      );
+    }
+    this.applyTransform();
   }
 
   private endPan(): void {
@@ -437,11 +631,103 @@ export class ViewerStage extends HTMLElement {
     this.classList.remove('is-panning');
   }
 
-  private applyPan(): void {
-    const transform = `translate(${this.panOffset.x}px, ${this.panOffset.y}px)`;
+  private applyTransform(): void {
+    const transformed =
+      this.zoom !== MIN_ZOOM || this.panOffset.x !== 0 || this.panOffset.y !== 0;
+    const transform = transformed
+      ? `translate3d(${this.panOffset.x}px, ${this.panOffset.y}px, 0) scale(${this.zoom})`
+      : '';
     this.canvas.style.transform = transform;
     if (this.enhanceEl) this.enhanceEl.style.transform = transform;
-    this.cursor.setPan(this.panOffset.x, this.panOffset.y);
+    this.cursor.setTransform(this.panOffset.x, this.panOffset.y, this.zoom);
+  }
+
+  private syncZoomHud(): void {
+    const zoomed = this.zoom > MIN_ZOOM;
+    this.zoomHud.hidden = !zoomed;
+    this.zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
+    this.zoomOutBtn.disabled = this.zoom <= MIN_ZOOM;
+    this.zoomInBtn.disabled = this.zoom >= MAX_ZOOM;
+  }
+
+  private viewportSizes(): ViewportSizes | null {
+    const baseWidth = this.canvas.clientWidth;
+    const baseHeight = this.canvas.clientHeight;
+    const viewWidth = this.clientWidth;
+    const viewHeight = this.clientHeight;
+    if (baseWidth <= 0 || baseHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) return null;
+    return { baseWidth, baseHeight, viewWidth, viewHeight };
+  }
+
+  private applyZoomAround(
+    targetZoom: number,
+    pointX: number,
+    pointY: number,
+    dx: number,
+    dy: number,
+  ): void {
+    const box = this.canvas.getBoundingClientRect();
+    const sizes = this.viewportSizes();
+    if (box.width <= 0 || box.height <= 0 || !sizes) return;
+    this.canvas.style.transition = '';
+    if (this.enhanceEl) this.enhanceEl.style.transition = '';
+    const next = zoomPanAroundPoint(
+      { zoom: this.zoom, panX: this.panOffset.x, panY: this.panOffset.y },
+      targetZoom,
+      pointX,
+      pointY,
+      dx,
+      dy,
+      box,
+      sizes,
+    );
+    this.zoom = next.zoom;
+    this.panOffset = { x: next.panX, y: next.panY };
+    this.applyTransform();
+    this.syncZoomHud();
+  }
+
+  private stepZoom(delta: number): void {
+    const view = this.getBoundingClientRect();
+    if (view.width <= 0 || view.height <= 0) return;
+    const target = Math.max(
+      MIN_ZOOM,
+      Math.min(MAX_ZOOM, Math.round((this.zoom + delta) * 100) / 100),
+    );
+    this.applyZoomAround(
+      target,
+      view.left + view.width / 2,
+      view.top + view.height / 2,
+      0,
+      0,
+    );
+  }
+
+  private stepPinch(dist: number, midX: number, midY: number): void {
+    const scaleFactor = this.pinchPrev.dist > 4 && dist > 4 ? dist / this.pinchPrev.dist : 1;
+    const prevMidX = this.pinchPrev.midX;
+    const prevMidY = this.pinchPrev.midY;
+    const dx = midX - prevMidX;
+    const dy = midY - prevMidY;
+    this.pinchPrev = { dist, midX, midY };
+    this.applyZoomAround(this.zoom * scaleFactor, prevMidX, prevMidY, dx, dy);
+  }
+
+  private handleResize(): void {
+    this.syncEnhanceGeometry();
+    if (this.zoom <= MIN_ZOOM) return;
+    const sizes = this.viewportSizes();
+    if (!sizes) return;
+    this.panOffset = clampPan(
+      this.panOffset.x,
+      this.panOffset.y,
+      this.zoom,
+      sizes.baseWidth,
+      sizes.baseHeight,
+      sizes.viewWidth,
+      sizes.viewHeight,
+    );
+    this.applyTransform();
   }
 
   /** Attach the enhancement overlay element (owned by the enhancer). */
@@ -496,25 +782,29 @@ export class ViewerStage extends HTMLElement {
     }
   }
 
-  /** Drop the local view pan instantly and refit: used when the
+  /** Drop the local view zoom and pan instantly and refit: used when the
    * viewport's orientation flips and the old offset is meaningless.
    * Unlike resetPan there is no glide — the new geometry applies now. */
   resetView(): void {
     if (this.panning) this.endPan();
+    this.zoom = MIN_ZOOM;
     this.panOffset = { x: 0, y: 0 };
     this.canvas.style.transition = '';
     if (this.enhanceEl) this.enhanceEl.style.transition = '';
-    this.applyPan();
+    this.applyTransform();
+    this.syncZoomHud();
     this.syncEnhanceGeometry();
   }
 
-  /** Double-click: glide the view back to the fitted position. */
+  /** Double-click / reset button: glide the view back to 1x at center. */
   private resetPan(): void {
-    if (this.panOffset.x === 0 && this.panOffset.y === 0) return;
+    if (this.zoom === MIN_ZOOM && this.panOffset.x === 0 && this.panOffset.y === 0) return;
+    this.zoom = MIN_ZOOM;
     this.panOffset = { x: 0, y: 0 };
     this.canvas.style.transition = 'transform 180ms ease-out';
     if (this.enhanceEl) this.enhanceEl.style.transition = 'transform 180ms ease-out';
-    this.applyPan();
+    this.applyTransform();
+    this.syncZoomHud();
     window.setTimeout(() => {
       this.canvas.style.transition = '';
       if (this.enhanceEl) this.enhanceEl.style.transition = '';
@@ -526,18 +816,24 @@ export class ViewerStage extends HTMLElement {
    * tap whose deferred down never fired still emits its down/up pair. */
   private touchEnd(event: PointerEvent, emitTap: boolean): boolean {
     if (event.pointerType !== 'touch' || !this.touches.delete(event.pointerId)) return false;
-    if (this.scrolling) {
-      if (this.touches.size === 0) this.endScroll();
-      return true; // the button was already released when scroll mode began
+    if (this.twoFingerMode !== 'none') {
+      if (this.touches.size === 0) {
+        if (this.twoFingerMode === 'scroll') this.endScroll();
+        this.twoFingerMode = 'none';
+      }
+      return true;
     }
     if (this.pendingTouch?.id === event.pointerId) {
       // Quick tap: the deferred down never fired — emit the pair now.
+      const { startedInCanvas } = this.pendingTouch;
       this.dropPendingTouch();
-      if (emitTap) this.noteTap(event.clientX, event.clientY);
-      const pos = emitTap && this.canInput ? this.coords(event, true) : null;
+      const pos = emitTap && this.canInput && startedInCanvas ? this.coords(event, true) : null;
       if (pos) {
         this.onGesture?.({ kind: 'down', button: 1, ...pos, origin: 'virtual', discrete: true });
         this.onGesture?.({ kind: 'up', button: 1, ...pos, origin: 'virtual', discrete: true });
+      }
+      if (emitTap && (this.zoom === MIN_ZOOM || !this.canInput)) {
+        this.noteTap(event.clientX, event.clientY);
       }
       return true;
     }
@@ -551,23 +847,40 @@ export class ViewerStage extends HTMLElement {
     this.pendingTouch = null;
   }
 
-  /** Second touch landed: release the first finger's button (if it was ever
-   * sent), then switch to scroll mode. */
-  private beginScroll(): void {
-    if (this.downTouchId >= 0) {
-      const [first] = this.touches.values();
-      const pos = first ? this.coords({ clientX: first.x, clientY: first.y }, true) : null;
-      if (pos) this.onGesture?.({ kind: 'up', button: 1, ...pos, origin: 'virtual', discrete: true });
-      this.downTouchId = -1;
-    }
-    this.scrolling = true;
-    this.scrollMidY = this.midpoint().y;
+  private releaseDownTouch(): void {
+    if (this.downTouchId < 0) return;
+    const first = this.touches.get(this.downTouchId) ?? [...this.touches.values()][0];
+    const pos = first ? this.coords({ clientX: first.x, clientY: first.y }, true) : null;
+    if (pos) this.onGesture?.({ kind: 'up', button: 1, ...pos, origin: 'virtual', discrete: true });
+    this.downTouchId = -1;
+  }
+
+  /** Second touch landed: enter pinch immediately when zoomed or view-only,
+   * otherwise classify between pinch-zoom and two-finger remote scroll. */
+  private beginTwoFinger(): void {
+    const metrics = this.twoFingerMetrics();
+    this.pinchStart = metrics;
+    this.pinchPrev = metrics;
+    this.scrollMidY = metrics.midY;
     this.touchScrollAcc.reset();
+    this.twoFingerMode = this.zoom > MIN_ZOOM || !this.canInput ? 'pinch' : 'classify';
   }
 
   private endScroll(): void {
-    this.scrolling = false;
     this.touchScrollAcc.reset();
+  }
+
+  private twoFingerMetrics(): { dist: number; midX: number; midY: number } {
+    const [p1, p2] = [...this.touches.values()];
+    if (!p1 || !p2) {
+      const mid = this.midpoint();
+      return { dist: 0, midX: mid.x, midY: mid.y };
+    }
+    return {
+      dist: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+      midX: (p1.x + p2.x) / 2,
+      midY: (p1.y + p2.y) / 2,
+    };
   }
 
   private midpoint(): { x: number; y: number } {

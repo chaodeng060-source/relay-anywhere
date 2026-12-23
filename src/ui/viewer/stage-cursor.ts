@@ -32,9 +32,10 @@ export class StageCursor {
   private point = { x: 0.5, y: 0.5 };
   private origin: PointerOrigin = 'virtual';
   private enabled = false;
-  /** Local view pan offset: the canvas is CSS-transformed by this much,
+  /** Local view pan and zoom transform: the canvas is CSS-transformed,
    * so the overlay (laid out from layout geometry) must follow it. */
   private pan = { x: 0, y: 0 };
+  private zoom = 1;
   private observer: ResizeObserver | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
@@ -45,8 +46,10 @@ export class StageCursor {
 
   attach(parent: HTMLElement): void {
     parent.appendChild(this.element);
-    this.observer = new ResizeObserver(() => this.layout());
-    this.observer.observe(this.canvas);
+    if (typeof ResizeObserver === 'function') {
+      this.observer = new ResizeObserver(() => this.layout());
+      this.observer.observe(this.canvas);
+    }
   }
 
   detach(): void {
@@ -99,11 +102,18 @@ export class StageCursor {
     this.layout();
   }
 
+  /** Follow the stage's local pan and zoom transform so the drawn
+   * pointer stays glued to the transformed frame. */
+  setTransform(x: number, y: number, zoom = 1): void {
+    this.pan = { x, y };
+    this.zoom = zoom;
+    this.layout();
+  }
+
   /** Follow the stage's local pan transform so the drawn pointer stays
    * glued to the panned frame. */
   setPan(x: number, y: number): void {
-    this.pan = { x, y };
-    this.layout();
+    this.setTransform(x, y, this.zoom);
   }
 
   private layout(): void {
@@ -120,7 +130,7 @@ export class StageCursor {
     // invisible in practice. Floor the rendered size so the pointer
     // stays findable on small screens; the hotspot scales with the
     // same factor, so the tip still sits exactly on the point.
-    let scale = canvas.clientWidth / canvas.width;
+    let scale = (canvas.clientWidth * this.zoom) / canvas.width;
     if (shape.width * scale < MIN_CURSOR_PX) scale = MIN_CURSOR_PX / shape.width;
     const width = shape.width * scale;
     const height = shape.height * scale;
@@ -130,10 +140,12 @@ export class StageCursor {
     el.style.height = `${height}px`;
     el.style.backgroundImage = `url(${shape.url})`;
     el.style.backgroundSize = `${width}px ${height}px`;
-    const px =
-      canvas.offsetLeft + this.point.x * canvas.clientWidth - shape.hotX * scale + this.pan.x;
-    const py =
-      canvas.offsetTop + this.point.y * canvas.clientHeight - shape.hotY * scale + this.pan.y;
+    const scaledW = canvas.clientWidth * this.zoom;
+    const scaledH = canvas.clientHeight * this.zoom;
+    const originX = canvas.offsetLeft + (canvas.clientWidth - scaledW) / 2 + this.pan.x;
+    const originY = canvas.offsetTop + (canvas.clientHeight - scaledH) / 2 + this.pan.y;
+    const px = originX + this.point.x * scaledW - shape.hotX * scale;
+    const py = originY + this.point.y * scaledH - shape.hotY * scale;
     el.style.transform = `translate(${px}px, ${py}px)`;
   }
 
