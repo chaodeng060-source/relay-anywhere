@@ -247,6 +247,12 @@ so nothing is degraded either way.
   Steps, config and this warning in full: the README inside the folder
   above.
 
+### Embedding the picture in your own page
+
+Want the desktop in a corner of a page you already have? Embed the
+viewer, or draw the picture yourself and wire up the keyboard as well.
+Both ways are in [`deploy/examples/embed/`](deploy/examples/embed/).
+
 ## Status
 
 **v1.3.1 is released.** Bursts now retain completed frames when sampling runs out of time. Chromium can capture high-DPR mobile viewports directly at the requested smaller size.
